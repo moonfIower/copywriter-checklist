@@ -1,4 +1,4 @@
-/* Copywriter Checklist 1.3.0 */
+/* Copywriter Checklist 1.4.4 */
 const supportModule={exports:{}};
 (function(module){
 'use strict';
@@ -35,10 +35,11 @@ class WordCountSync{
   const work=(async()=>{const text=await this.app.vault.cachedRead(file);const open=this.options.openText?.(file);if(typeof open==='string'&&open!==text)return;const count=this.options.count(text,file);if(!Number.isSafeInteger(count)||count<0)return;
    let fm={};const match=text.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)(?:\r?\n|$)/);if(match){try{fm=this.options.parseYaml(match[1]);}catch{return;}}
    if(this.options.validFrontmatter&&!this.options.validFrontmatter(fm))return;
-   const needsGoal=this.options.defaultGoal&&(fm?.word_goal!==numericWordGoal(fm?.word_goal??fm?.word_count_goal,this.options.defaultGoal(fm,file))||Object.hasOwn(fm||{},'word_count_goal'));
+   const goalAllowed=!this.options.allowGoal||this.options.allowGoal(fm);
+   const needsGoal=goalAllowed&&this.options.defaultGoal&&(fm?.word_goal!==numericWordGoal(fm?.word_goal??fm?.word_count_goal,this.options.defaultGoal(fm,file))||Object.hasOwn(fm||{},'word_count_goal'));
    if((fm?.word_count===count&&!needsGoal)||this.closed||!this.options.eligible(file))return;
    const current=this.options.openText?.(file);if(typeof current==='string'&&current!==text)return;
-   await this.app.fileManager.processFrontMatter(file,frontmatter=>{if(!this.closed&&this.options.eligible(file)&&(!this.options.validFrontmatter||this.options.validFrontmatter(frontmatter))){frontmatter.word_count=count;if(this.options.defaultGoal){frontmatter.word_goal=numericWordGoal(frontmatter.word_goal??frontmatter.word_count_goal,this.options.defaultGoal(frontmatter,file));delete frontmatter.word_count_goal;}}});
+   await this.app.fileManager.processFrontMatter(file,frontmatter=>{if(!this.closed&&this.options.eligible(file)&&(!this.options.validFrontmatter||this.options.validFrontmatter(frontmatter))){frontmatter.word_count=count;if(this.options.defaultGoal&&(!this.options.allowGoal||this.options.allowGoal(frontmatter))){frontmatter.word_goal=numericWordGoal(frontmatter.word_goal??frontmatter.word_count_goal,this.options.defaultGoal(frontmatter,file));delete frontmatter.word_count_goal;}}});
   })();this.running.set(file.path,work);try{await work;}finally{this.running.delete(file.path);}
  }
  stop(){this.closed=true;for(const item of this.pending.values())clearTimeout(item.timer);this.pending.clear();}
@@ -276,10 +277,10 @@ function highlightStyle(color){return `background-color:${color}40`;}
 function findingKey(check,location,source=''){
  const text=source.slice(location.from,location.to)||location.label||'';
  const before=source.slice(0,location.from),ordinal=text?before.split(text).length-1:0;
- return JSON.stringify([check.group,check.label,text,ordinal]);
+ return JSON.stringify([...(check.pageId?[check.pageId]:[]),check.group,check.label,text,ordinal]);
 }
 function rowKey(check,source=''){
- return JSON.stringify(['row',check.group,check.label,check.detail,check.target,(check.locations||[]).map(l=>source.slice(l.from,l.to)||l.label),check.issues||[]]);
+ return JSON.stringify([...(check.pageId?[check.pageId]:[]),'row',check.group,check.label,check.detail,check.target,(check.locations||[]).map(l=>source.slice(l.from,l.to)||l.label),check.issues||[]]);
 }
 function clusteringChecks(doc,paragraphs,keywords,config){
  const offset=doc.offset||0,checks=[];
@@ -533,6 +534,96 @@ function analyze(doc, options={}) {
 module.exports={metadataKeywordSpans,wordForms,keywordPlurals,pageUrl,linkSource,groupLinks,keywordCategories,tableCells,prepareDocument,keywordList,findingKey,rowKey,applyDismissals,sectionCounts,h2ParagraphGaps,groupWordLocations,HIGHLIGHT_COLORS,normalizeColors,progressColor,highlightStyle,visibleSource,proseSpans,sentenceSpans,syllableCount,DEFAULTS,settingsWithDefaults,rangeStatus,checklistScore,parseLinks,secondaryKeywords,words,norm,plain,splitDocument,ranges,occurrences,parseBody,analyze};
 
 })(analyzerModule);
+const websiteModule={exports:{}};
+(function(module){
+'use strict';
+const a=analyzerModule.exports;
+const blank=s=>s.replace(/[^\n]/g,' ');
+const fields={title_tag:'title_tag',meta_description:'meta_description',meta_desc:'meta_description',url:'url',slug:'slug',website:'site_url',site_url:'site_url',keywords:'keywords'};
+const label=s=>s.replace(/[*_`]/g,' ').trim().toLowerCase().replace(/[\s-]+/g,'_');
+const decode=s=>s.replace(/<br\s*\/?\s*>/gi,'\n').replace(/&nbsp;|&#160;/gi,' ').replace(/&amp;/gi,'&').replace(/&#124;|&vert;/gi,'|').trim();
+const phrases=s=>[...new Set(decode(s).split(/[\n;]+/).map(v=>v.replace(/^\s*[-*+]\s+/,'').trim()).filter(Boolean))];
+const original=(doc,n)=>doc.originalOffset?.(n)??n;
+function websitePages(doc){
+ if(doc.error)return [];
+ const visible=a.visibleSource(doc.body).split('\n'),headings=a.parseBody(a.visibleSource(doc.body)).headings,starts=headings.filter(h=>h.level===1),lines=doc.body.split('\n'),offsets=[];let at=doc.offset||0;
+ for(const line of lines){offsets.push(at);at+=line.length+1;}
+ return starts.map((h,index)=>{
+  const end=starts[index+1]?.line??lines.length,raw=lines.slice(h.line,end),masked=[blank(raw[0]),...raw.slice(1)],meta={copywriter:true,content_type:'webpage'},locations={},metadataSpans=[],issues=[],seen=new Set();let inKeywords=false,table=false;
+  const read=(key,value,lineNo,start)=>{if(seen.has(key)){issues.push(`Duplicate ${key}.`);return;}seen.add(key);const text=decode(value);meta[key]=key==='keywords'?phrases(text):text.replace(/\n/g,' ');locations[key]={label:key,from:offsets[lineNo],to:offsets[lineNo]+lines[lineNo].length};if(['title_tag','meta_description','url','slug','site_url'].includes(key))metadataSpans.push({from:offsets[lineNo]+start,to:offsets[lineNo]+start+value.length});};
+  // Page metadata belongs between its label H1 and first content heading.
+  for(let n=h.line+1;n<end;n++){
+   const line=lines[n];if(line.trim()&&!visible[n]?.trim())continue;if(headings.some(x=>x.line===n))break;
+   if(!line.trim()){inKeywords=false;table=false;continue;}
+   if(/^\s*\|/.test(line)){
+    const cells=a.tableCells(line),key=fields[label(cells[0]||'')];
+    if(key){table=true;for(let back=n;back>h.line&&/^\s*\|/.test(lines[back]);back--)masked[back-h.line]=blank(lines[back]);if(cells.length!==2){issues.push(`Invalid ${key} table row. Escape title pipes as \\|.`);continue;}const firstPipe=line.indexOf('|'),second=line.indexOf('|',firstPipe+1);read(key,cells[1],n,second+1+line.slice(second+1).search(/\S/));if(metadataSpans.at(-1)?.from>=offsets[n]&&metadataSpans.at(-1)?.from<=offsets[n]+line.length)metadataSpans.at(-1).to=offsets[n]+(line.lastIndexOf('|')>second?line.lastIndexOf('|'):line.length);}
+    else if(table&&cells.every(c=>/^:?-+:?$/.test(c.replace(/\s/g,''))))masked[n-h.line]=blank(line);
+    continue;
+   }
+   const match=line.match(/^\s*(?:\*\*|__)?(Title[ _-]*Tag|Meta[ _-]*(?:Description|Desc)|URL|Slug|Website|Site[ _-]*URL|Keywords)(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*(.*?)\s*$/i);
+   if(match){const key=fields[label(match[1])];read(key,match[2],n,line.lastIndexOf(match[2]));masked[n-h.line]=blank(line);inKeywords=key==='keywords';continue;}
+   if(inKeywords&&/^\s*[-*+]\s+/.test(line)){meta.keywords.push(...phrases(line));masked[n-h.line]=blank(line);continue;}
+   inKeywords=false;
+  }
+  if(meta.url){const url=a.pageUrl(meta.url);meta.site_url=url?.origin||'';meta.slug=url?.slug||'';meta.page_url=url?.url||'';meta.page_path=url?.path||'';if(!url)issues.push('Enter a valid URL.');locations.slug=locations.url;}
+  else if(meta.site_url&&!/^[a-z]+:\/\//i.test(meta.site_url))meta.site_url='https://'+meta.site_url;
+  meta.keywords=[...new Set(meta.keywords||[])];meta.primary_keyword=meta.keywords.slice(0,1);meta.secondary_keywords=meta.keywords.slice(1);
+  for(let n=1;n<masked.length;n++){const heading=headings.find(x=>x.line===h.line+n);if(heading){const match=masked[n].match(/^( {0,3})(#{2,6})\s/);if(match)masked[n]=match[1]+' '+masked[n].slice(match[1].length+1);else issues.push('Use # headings for website pages and their content.');}}
+  return {id:h.text.toLowerCase()+':'+index,name:h.text,line:h.line,from:original(doc,offsets[h.line]),to:original(doc,offsets[h.line]+lines[h.line].length),body:masked.join('\n'),offset:offsets[h.line],meta,metadataSpans,metadataLocations:locations,issues};
+ });
+}
+function websiteKeywords(doc,pages){
+ const result=[];for(const kind of ['primary','secondary','local','topical']){
+  const list=a.keywordList(doc,kind==='primary'?'primary_keyword':kind+'_keywords');
+  if(kind==='primary')list.push(...pages.flatMap(p=>p.meta.primary_keyword));if(kind==='secondary')list.push(...pages.flatMap(p=>p.meta.secondary_keywords));
+  const seen=new Set();for(const phrase of list){const key=phrase.toLowerCase();if(!seen.has(key)){seen.add(key);result.push({phrase,kind});}}
+ }return result;
+}
+function websiteKeywordRanges(doc,pages=websitePages(doc)){
+ const configured=websiteKeywords(doc,pages),source=doc.source||'',candidates=[];
+ for(const page of pages){const text=a.visibleSource(page.body).replace(/[*_~]/g,' ');for(const k of configured){for(const r of a.ranges(text,k.phrase))candidates.push({...r,from:page.offset+r.from,to:page.offset+r.to,kind:k.kind,phrase:k.phrase});for(const span of page.metadataSpans)for(const r of a.ranges(source.slice(span.from,span.to),k.phrase))candidates.push({from:span.from+r.from,to:span.from+r.to,kind:k.kind,phrase:k.phrase});}}
+ return candidates;
+}
+function analyzeWebsite(doc,options={}){
+ if(doc.error)return {error:doc.error};
+ const config=a.settingsWithDefaults(options.settings),pages=websitePages(doc),siteOrigin=a.pageUrl(doc.meta.url||doc.meta.site_url||'')?.origin||pages.map(p=>p.meta.site_url).find(Boolean)||'',pageChecks=[],configured=websiteKeywords(doc,[]),found=websiteKeywordRanges(doc,pages);
+ for(const page of pages){
+  if(!page.meta.site_url&&siteOrigin)page.meta.site_url=siteOrigin;
+  const r=a.analyze({meta:page.meta,body:page.body,offset:page.offset,source:doc.source,prepared:true,metadataLocations:page.metadataLocations,originalOffset:doc.originalOffset},options);page.total=r.total;page.preview=r.preview;page.images=r.images;
+  page.checks=r.checks.filter(c=>c.group!=='Keywords');
+  const hasPrimary=page.meta.primary_keyword.length>0;
+  for(const c of page.checks){
+   if(!hasPrimary&&['Title tag','Meta description','H1 heading','Lede'].includes(c.label)){
+    const value={'Title tag':page.meta.title_tag||'','Meta description':page.meta.meta_description||'','H1 heading':r.body.headings.find(h=>h.level===1)?.text||'','Lede':r.body.lede}[c.label],key={'Title tag':'title','Meta description':'meta','H1 heading':'h1','Lede':'lede'}[c.label];
+    c.status=a.rangeStatus(Array.from(value).length,config.ranges[key],!!value);c.detail=value?`${Array.from(value).length} characters`:c.label==='H1 heading'?'H1 missing':'Missing';c.target=`${config.ranges[key][0]}–${config.ranges[key][1]} characters`;
+    if(c.label==='H1 heading'&&r.body.headings.filter(h=>h.level===1).length!==1)c.status='review';
+   }
+   if(c.label==='Heading character counts'){const h2=r.body.headings.filter(h=>h.level===2),statuses=h2.map(h=>a.rangeStatus(h.text.length,config.ranges.h2));c.status=!h2.length?'info':statuses.includes('review')?'review':statuses.includes('near')?'near':'pass';c.detail=[h2.filter(h=>h.text.length<config.ranges.h2[0]).length+' too short',h2.filter(h=>h.text.length>config.ranges.h2[1]).length+' too long'].filter(v=>!v.startsWith('0 ')).join(' · ')||'Within length range';c.target=`${config.ranges.h2[0]}–${config.ranges.h2[1]} characters`;c.issues=[];}
+   c.pageId=page.id;
+  }
+  if(page.issues.length)page.checks.push({group:'Metadata',label:'Page metadata',status:'review',detail:`${page.issues.length} issues`,issues:page.issues,pageId:page.id});
+  const pageWordTotal=page.total+page.metadataSpans.reduce((n,span)=>n+a.words((doc.source||'').slice(span.from,span.to)).length,0);
+  page.keywords=[];
+  for(const [index,phrase]of page.meta.keywords.entries()){
+   const kind=index===0?'primary':'secondary',mentions=found.filter(m=>m.kind===kind&&m.phrase.toLowerCase()===phrase.toLowerCase()&&m.from>=page.offset&&m.from<page.offset+page.body.length).map(m=>({label:phrase,from:original(doc,m.from),to:original(doc,m.to)})).sort((a,b)=>a.from-b.from),count=mentions.length,density=pageWordTotal?count/pageWordTotal*100:0;
+   const keyword={phrase,kind,mentions,count,density};page.keywords.push(keyword);
+   page.checks.push({group:'Keywords',label:kind+': '+phrase,status:count?'pass':'review',detail:count+' mentions · '+Number(density.toFixed(3))+'% density',target:'Mention at least once on this page',keyword,pageId:page.id});
+  }
+  if(!page.meta.keywords.length)page.checks.push({group:'Keywords',label:'Page keywords',status:'info',scored:false,detail:'No page keywords assigned.'});
+
+  page.score=a.checklistScore(page.checks);pageChecks.push(...page.checks);
+ }
+ const total=pages.reduce((n,p)=>n+p.total,0),denominator=total+pages.reduce((n,p)=>n+p.metadataSpans.reduce((sum,s)=>sum+a.words((doc.source||'').slice(s.from,s.to)).length,0),0),keywords=[],keywordChecks=[];
+ for(const k of configured){const mentions=found.filter(m=>m.kind===k.kind&&m.phrase===k.phrase).map(m=>({label:k.phrase,from:original(doc,m.from),to:original(doc,m.to)})).sort((x,y)=>x.from-y.from),count=mentions.length,density=denominator?count/denominator*100:0;const keyword={...k,count,density,mentions};keywords.push(keyword);keywordChecks.push({group:'Site Keywords',label:`${k.kind}: ${k.phrase}`,status:count&&density<=config.repeatDensity?'pass':'review',detail:`${count} mentions · ${Number(density.toFixed(3))}% density`,target:'Mention at least once across the website',keyword});}
+ const checks=[];if(!pages.length)checks.push({group:'Pages',label:'Website pages',status:'review',detail:'Add an H1 for each webpage name, then its metadata and H2 page heading.'});
+ const duplicates=new Map();for(const p of pages){for(const key of ['title_tag','page_url']){const value=(p.meta[key]||'').trim().toLowerCase().replace(/\/$/,'');if(!value)continue;const id=key+':'+value;if(duplicates.has(id))checks.push({group:'Pages',label:'Duplicate page metadata',status:'review',detail:`${p.name} and ${duplicates.get(id)} share ${key==='title_tag'?'a title tag':'a URL'}.`,locations:[{label:p.name,from:p.from,to:p.to}]});else duplicates.set(id,p.name);}}
+ const allChecks=[...checks,...pageChecks,...keywordChecks],overview=pages.map(p=>({group:'Pages',label:p.name,status:p.score.review?'review':p.score.near?'near':'pass',detail:`${p.total} words · ${p.score.pass} pass · ${p.score.near} close · ${p.score.review} review`,scored:false,locations:[{label:p.name,from:p.from,to:p.to}]}));
+ return {optedIn:true,website:true,profile:'website',total,pages,checks:[...checks,...overview,...keywordChecks],allChecks,keywords,images:pages.flatMap(p=>p.images.map(image=>({...image,pageId:p.id}))),toc:pages.map(p=>({line:p.line,title:p.name,from:p.from,to:p.to,words:p.total})),metadata:doc.meta,preview:null,score:a.checklistScore(allChecks)};
+}
+module.exports={websitePages,websiteKeywords,websiteKeywordRanges,analyzeWebsite};
+
+})(websiteModule);
 const sidebarModule={exports:{}};
 (function(module){
 'use strict';
@@ -647,11 +738,12 @@ function pinIcon(el,pinned){setIcon(el,'pin');if(pinned){const svg=el.querySelec
 const {ViewPlugin, Decoration,WidgetType,EditorView} = require('@codemirror/view');
 const {StateEffect} = require('@codemirror/state');
 const {metadataKeywordSpans,splitDocument,prepareDocument,keywordList,analyze,applyDismissals,findingKey,rowKey,ranges,parseBody,secondaryKeywords,DEFAULTS,settingsWithDefaults,checklistScore,normalizeColors,progressColor,highlightStyle,sectionCounts,keywordCategories,visibleSource,words} = analyzerModule.exports;
+const {websitePages,websiteKeywordRanges,analyzeWebsite}=websiteModule.exports;
 const {normalizeSidebarPins,renameSidebarPins,getChecklistRouter}=sidebarModule.exports;
 const {wordGoal,noTooltips,rangeSetting,upperSetting,outline,WordCountSync}=supportModule.exports;
 const {MARKER,bookmarks,bookmarkChapter,bookmarkEdit,legacyBookmark}=bookmarkModule.exports;
 const PLUGIN_ID='copywriter-checklist';
-const isDraft=meta=>['article','webpage'].includes(meta?.content_type);
+const isDraft=meta=>['article','webpage','website'].includes(meta?.content_type);
 const VIEW='copywriter-checklist-view';
 const refreshHighlight=StateEffect.define();
 function benchmark(parent,text){parent.createDiv({cls:'cw-target'}).createSpan({text});}
@@ -748,10 +840,12 @@ class ChecklistView extends ItemView {
   const scroll=this.contentEl.scrollTop;
   if(result.error||!result.optedIn){this.show(file.path);if(this.isPinned(file))this.renderPin(file);}else{this.contentEl.empty();this.contentEl.addClass('cw-panel');this.contentEl.createEl('h2',{text:'Copywriter Checklist'});this.contentEl.createDiv({text:file.path,cls:'cw-profile-path'});}
   if(result.error){this.contentEl.createEl('p',{text:result.error,cls:'cw-review'});return;}
-  if(!result.optedIn){this.contentEl.createEl('p',{text:'Set content_type to article or webpage'});return;}
+  if(!result.optedIn){this.contentEl.createEl('p',{text:'Set content_type to article, webpage or website'});return;}
   if(this.wordSnapshot!==result.docText||this.wordPath!==file.path){this.wordCycle.clear();this.wordSnapshot=result.docText;this.wordPath=file.path;}
-  const raw={...result,checks:[...result.checks,...imageChecks]};result=applyDismissals(raw,result.docText,this.plugin.dismissed?.[file.path]||{});
-  const allChecks=result.checks,score=checklistScore(allChecks);
+  const website=result.website?result:null;
+  const selectedImages=website?[]:imageChecks;
+  const raw={...result,checks:[...result.checks,...selectedImages]};result=applyDismissals(raw,result.docText,this.plugin.dismissed?.[file.path]||{});
+  const allChecks=result.checks,score=website?checklistScore(applyDismissals({...website,checks:[...website.allChecks,...imageChecks]},result.docText,this.plugin.dismissed?.[file.path]||{}).checks):checklistScore(allChecks);
   const gauge=this.contentEl.createDiv({cls:'cw-score-card'});
   const ring=gauge.createDiv({cls:'cw-gauge'});ring.style.setProperty('--cw-score',String(score.value||0));
   ring.style.setProperty('--cw-score-color',score.value===null?'var(--text-muted)':progressColor(score.value));
@@ -760,28 +854,54 @@ class ChecklistView extends ItemView {
   const explanation=gauge.createDiv();explanation.createEl('strong',{text:'Checklist score'});
   explanation.createEl('p',{text:`${score.pass} pass · ${score.near} close · ${score.review} review`,cls:'cw-help'});
   explanation.createEl('p',{text:`${result.total} words · ${result.keywords.length} keywords`,cls:'cw-summary'});
-  const preview=this.contentEl.createDiv({cls:'cw-preview'});preview.createEl('h3',{text:'SERP preview'});
+  if(!website){const preview=this.contentEl.createDiv({cls:'cw-preview'});preview.createEl('h3',{text:'SERP preview'});
   preview.createDiv({text:result.preview?.url||'Your page URL',cls:'cw-preview-url'});
   preview.createDiv({text:result.preview?.title||'Add a title tag',cls:'cw-preview-title'});
   preview.createDiv({text:result.preview?.description||'Add a meta description',cls:'cw-preview-description'});
+  }
   this.renderPin(file);
   if(Object.keys(this.plugin.dismissed?.[file.path]||{}).length){const restore=this.contentEl.createEl('button',{text:'Restore ignored findings',cls:'cw-restore'});restore.addEventListener('click',()=>this.plugin.restoreFindings(file.path));}
   const groups=new Map([['Table of contents',[]]]);
-  for(const c of result.checks){if(!groups.has(c.group))groups.set(c.group,[]);groups.get(c.group).push(c);}
+  for(const c of result.checks){if(website&&c.group==='Pages'&&c.scored===false)continue;if(!groups.has(c.group))groups.set(c.group,[]);groups.get(c.group).push(c);}
+  if(website){
+   this.renderSections(this.contentEl,file,result,new Map([['Table of contents',[]]]),true);
+   for(const page of website.pages){
+    const pageResult=applyDismissals({...result,pageId:page.id,keywords:page.keywords,total:page.total,checks:[...page.checks,...imageChecks.filter(c=>c.pageId===page.id)]},result.docText,this.plugin.dismissed?.[file.path]||{});
+    const key='website:'+file.path+':'+page.id,section=this.contentEl.createEl('details',{cls:'cw-section cw-website-page'});section.open=!this.plugin.collapsed?.[key];
+    const summary=section.createEl('summary'),arrow=summary.createSpan({cls:'cw-section-chevron',attr:{'aria-hidden':'true'}});setIcon(arrow,'chevron-right');summary.createSpan({text:page.name});const counts=sectionCounts(pageResult.checks);summary.createSpan({text:`${counts.passed} passed · ${counts.close} close · ${counts.review} review`,cls:'cw-section-counts'});
+    section.addEventListener('toggle',()=>{if(section.isConnected)this.plugin.setCollapsed(key,!section.open);});
+    const body=section.createDiv({cls:'cw-section-body'});this.renderPreview(body,page.preview);
+    const pageGroups=new Map();for(const c of pageResult.checks){if(!pageGroups.has(c.group))pageGroups.set(c.group,[]);pageGroups.get(c.group).push(c);}
+    this.renderSections(body,file,pageResult,pageGroups,false,key+':');
+   }
+   groups.delete('Table of contents');
+   this.renderSections(this.contentEl,file,result,groups,true);
+  }else this.renderSections(this.contentEl,file,result,groups,false);
+  const edit=this.contentEl.createEl('button',{text:'Edit benchmarks',cls:'checklist-edit-settings'});edit.onclick=()=>this.plugin.openSettings();
+  noTooltips(this.contentEl);this.contentEl.scrollTop=scroll;
+ }
+ renderPreview(parent,preview){
+  const box=parent.createDiv({cls:'cw-preview'});box.createEl('h3',{text:'SERP preview'});
+  box.createDiv({text:preview?.url||'Your page URL',cls:'cw-preview-url'});
+  box.createDiv({text:preview?.title||'Add a title tag',cls:'cw-preview-title'});
+  box.createDiv({text:preview?.description||'Add a meta description',cls:'cw-preview-description'});
+ }
+ renderSections(parent,file,result,groups,website=false,scope=''){
+  if(groups.has('Metadata')&&groups.has('Keywords')){const entries=[...groups].filter(([name])=>name!=='Keywords'),index=entries.findIndex(([name])=>name==='Metadata');entries.splice(index+1,0,['Keywords',groups.get('Keywords')]);groups=new Map(entries);}
   for(const [group,items] of groups){
-   const section=this.contentEl.createEl('details',{cls:'cw-section'});section.open=!this.plugin.collapsed?.[group];
+   const section=parent.createEl('details',{cls:'cw-section'});const collapseKey=scope+group;section.open=!this.plugin.collapsed?.[collapseKey];
    const summary=section.createEl('summary');const arrow=summary.createSpan({cls:'cw-section-chevron',attr:{'aria-hidden':'true'}});setIcon(arrow,'chevron-right');summary.createSpan({text:group});
-   const quick=sectionCounts(items);summary.createSpan({text:group==='Table of contents'?`${result.toc?.length||0} ${(result.toc?.length||0)===1?'heading':'headings'}`:`${quick.passed} passed · ${quick.close} close · ${quick.review} review`,cls:'cw-section-counts'});
-   if(group==='Keywords'){
+   const quick=sectionCounts(items);summary.createSpan({text:group==='Table of contents'?`${result.toc?.length||0} ${(result.toc?.length||0)===1?(website?'page':'heading'):(website?'pages':'headings')}`:`${quick.passed} passed · ${quick.close} close · ${quick.review} review`,cls:'cw-section-counts'});
+   if(group==='Keywords'||group==='Site Keywords'){
     const toggle=summary.createEl('button',{type:'button',cls:'cw-highlight-switch'});
     toggle.setAttribute('role','switch');toggle.setAttribute('aria-label','Highlight keywords in editor');toggle.setAttribute('aria-checked',String(!!this.plugin.highlight));
     toggle.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();const value=!this.plugin.highlight;toggle.setAttribute('aria-checked',String(value));this.plugin.setHighlight(value);});
    }
-   section.addEventListener('toggle',()=>{if(section.isConnected)this.plugin.setCollapsed(group,!section.open);});
+   section.addEventListener('toggle',()=>{if(section.isConnected)this.plugin.setCollapsed(collapseKey,!section.open);});
    const contents=section.createDiv({cls:'cw-section-body'});
    if(group==='Table of contents'){const mark=result.bookmarks?.[0],owner=mark?bookmarkChapter(result.toc||[],mark.line):-1;const showBookmark=()=>{const jump=contents.createEl('button',{cls:'cw-bookmark-link'});const icon=jump.createSpan({cls:'cw-bookmark-icon',attr:{'aria-hidden':'true'}});setIcon(icon,'bookmark');jump.createSpan({text:'Bookmark'});jump.onclick=()=>this.plugin.jumpToBookmark(file);};if(mark&&owner===-1)showBookmark();
-for(const heading of result.toc||[]){const row=contents.createDiv({cls:'cw-toc-row'});const button=row.createEl('button',{text:heading.title});button.addEventListener('click',()=>this.plugin.jumpTo(file.path,heading,result.docText));const count=row.createSpan({text:`${heading.words} words${heading.long?' · long':''}`,cls:`cw-toc-count${heading.long?' cw-long-section':''}`});if(mark&&result.toc.indexOf(heading)===owner)showBookmark(); }if(!result.toc?.length)contents.createEl('p',{text:'No H2 headings.',cls:'cw-help'});const place=contents.createEl('button',{type:'button',cls:'cw-bookmark-place'});const icon=place.createSpan({cls:'cw-bookmark-icon',attr:{'aria-hidden':'true'}});setIcon(icon,'bookmark');place.createSpan({text:mark?'Move bookmark to cursor':'Place bookmark at cursor'});place.onclick=()=>this.plugin.placeBookmarkFor(file);}
-  if(group==='Keywords')this.renderKeywordCategories(contents,file,result,items);
+for(const heading of result.toc||[]){const row=contents.createDiv({cls:'cw-toc-row'});const button=row.createEl('button',{text:heading.title});button.addEventListener('click',()=>this.plugin.jumpTo(file.path,heading,result.docText));const count=row.createSpan({text:`${heading.words} words${heading.long?' · long':''}`,cls:`cw-toc-count${heading.long?' cw-long-section':''}`});if(mark&&result.toc.indexOf(heading)===owner)showBookmark(); }if(!result.toc?.length)contents.createEl('p',{text:website?'No website pages.':'No H2 headings.',cls:'cw-help'});const place=contents.createEl('button',{type:'button',cls:'cw-bookmark-place'});const icon=place.createSpan({cls:'cw-bookmark-icon',attr:{'aria-hidden':'true'}});setIcon(icon,'bookmark');place.createSpan({text:mark?'Move bookmark to cursor':'Place bookmark at cursor'});place.onclick=()=>this.plugin.placeBookmarkFor(file);}
+  if(group==='Keywords'||group==='Site Keywords')this.renderKeywordCategories(contents,file,result,items);
   for(const c of items){
    if(c.keyword)continue;
    const row=contents.createDiv({cls:`cw-check cw-${c.status}`});
@@ -822,22 +942,21 @@ for(const heading of result.toc||[]){const row=contents.createDiv({cls:'cw-toc-r
    if(c.issues?.length){const list=row.createEl('ul',{cls:'cw-issues'});for(const issue of c.issues)list.createEl('li',{text:issue});}
   }
   }
-  const edit=this.contentEl.createEl('button',{text:'Edit benchmarks',cls:'checklist-edit-settings'});edit.onclick=()=>this.plugin.openSettings();
-  noTooltips(this.contentEl);this.contentEl.scrollTop=scroll;
  }
+
 }
 const NOTE_PROPERTIES=[
- ['content_type','article','Selects the article or webpage checklist.'],
- ['title_tag','""','Page title for search results.'],
- ['meta_description','""','Page description for search results.'],
+ ['content_type','article','Selects article, webpage or website.'],
+ ['title_tag','""','Page title for search results; put it below each page name in website mode.'],
+ ['meta_description','""','Page description for search results; per page in website mode.'],
  ['url','""','Full page URL. Supplies the slug and site hostname.'],
- ['primary_keyword','[]','Main keyword phrases.'],
+ ['primary_keyword','[]','Main keyword phrases; site-wide in website mode.'],
  ['secondary_keywords','[]','Supporting keyword phrases.'],
- ['local_keywords','[]','Location names and phrases.'],
+ ['local_keywords','[]','Location names and phrases; site-wide in website mode.'],
  ['topical_keywords','[]','Related topics and phrases to cover.'],
  ['category','""','Page or article category.'],
  ['category_tags','[]','Additional category tags, such as WordPress tags.'],
- ['word_goal','','Optional word goal. Defaults to the content type’s maximum benchmark.'],
+ ['word_goal','','Optional word goal. Defaults to the article/webpage maximum; website page checks use webpage ranges.'],
  ['word_count','','Word count filled in by the plugin.'],
 ];
 function renderNoteProperties(el){
@@ -858,13 +977,14 @@ class ChecklistSettings extends PluginSettingTab {
  const number=(key,label)=>new Setting(el).setName(label).addText(input=>input.setValue(String(p.benchmarks[key])).onChange(v=>{const n=Number(v);if(!v.trim()||!Number.isFinite(n)||(key.endsWith('Tolerance')?n<0:n<=0))return;p.benchmarks[key]=n;save();}));
  renderNoteProperties(el);
  new Setting(el).setName('Update word count properties').setDesc('Automatically write word_count and word_goal to drafts you check or pin.').addToggle(t=>t.setValue(p.syncWordProperties).onChange(v=>{p.syncWordProperties=v;save();}));
+ outline(el,Setting,'Website drafts',[['Page structure','content_type: website. H1 names each page; H2 is its page H1, H3 its page H2, and H4 its page H3.'],['Page metadata','Place Title Tag, Meta Description, URL or Slug, and optional Keywords below each page name, in a table or labeled lines. First Keywords item is primary; the rest are secondary.'],['Website keywords','Properties hold site-wide keyword lists. Counts include page content and metadata, excluding page names and keyword declarations. Webpage benchmarks apply to each page.']]);
  outline(el,Setting,'Table of contents',[['H2 sections & bookmark','H2 word counts, long sections, a movable bookmark and jump buttons.']]);number('maxSectionWords','Long H2 section above this many words');
  outline(el,Setting,'Metadata',[['Title tag, description & slug','Length and primary keyword checks. Webpage slugs have no minimum or keyword requirement; URL uses its final path segment.'],['Legacy metadata table','Note properties take priority over table values.']]);range('title','Title tag characters');range('meta','Meta description characters');range('slug','Slug characters');
+ outline(el,Setting,'Keywords',[['Keyword groups','Mentions, density, plural variants, average category summaries and counted jump bubbles. Zero-count bubbles are neutral.'],['Mention guidance','Primary: webpages 4–6, articles 8–10; other categories 1–2. Only absent or heavily repeated phrases flag.']]);number('repeatDensity','Keyword overuse above this density (%)');number('clusterMentions','Keyword clustering at this many mentions per paragraph');for(const kind of ['primary','secondary','local','topical']){const row=new Setting(el).setName(kind[0].toUpperCase()+kind.slice(1)+' highlight color'),input=row.controlEl.createEl('input',{type:'color'});input.value=p.colors[kind];input.oninput=()=>p.setColor(kind,input.value);}
  outline(el,Setting,'Structure',[['H1 heading','Character count, primary keyword and a single H1.'],['Heading depth & hierarchy','H1–H3, no skipped levels, H3s under H2s.'],['Paragraphs after H2s','Each H2 needs a following paragraph.'],['Secondary keywords in H2s','At least one configured secondary keyword.']]);range('h1','H1 characters');range('h2count','H2 heading count');range('h2','H2 characters');number('maxH3','H3s per H2 (fewer than)');
  outline(el,Setting,'Content',[['Lede','Character count and primary keyword.'],['Duplicate elements','Missing elements, repeated headings/paragraphs and meta description matching the lede.'],['Word count properties','When enabled, word_count updates on eligible drafts. word_goal is a number, starting at the content type’s maximum benchmark; edit it for this note.'],['Style elements','Lists, bold, content tables, images and quotes; metadata is excluded.'],['Paragraphs','Paragraph count and average words/sentences; separate long sentence and long paragraph findings.'],['Readability','Flesch Reading Ease range and configured minimum.'],['Point of view','First-, second- and third-person cue counts and jumps.']]);range('lede','Lede characters');range('article','Article words');range('webpage','Webpage words');for(const [maximum,tolerance,label]of [['maxSentenceWords','maxSentenceTolerance','Words per sentence'],['maxWords','maxParagraphTolerance','Words per paragraph']])upperSetting(el,Setting,label,[p.benchmarks[maximum],p.benchmarks[tolerance]],value=>{p.benchmarks[maximum]=value[0];p.benchmarks[tolerance]=value[1];save();});number('minReadability','Minimum readability');
  el.createEl('h4',{text:'Complex words',cls:'cw-settings-subheading'});number('complexSyllables','Complex word syllables (minimum)');number('complexMinLetters','Complex word letters (minimum)');number('complexMinMentions','Complex word mentions (minimum)');
  new Setting(el).setName('Ignore these words').addTextArea(t=>t.setValue(p.benchmarks.ignoredWords.join('\n')).onChange(v=>{p.benchmarks.ignoredWords=secondaryKeywords(v).map(w=>w.toLowerCase());save();}));for(const [key,label]of [['excludeKeywordWords','Exclude keyword words'],['excludeProperNames','Exclude likely proper names']])new Setting(el).setName(label).addToggle(t=>t.setValue(p.benchmarks[key]).onChange(v=>{p.benchmarks[key]=v;save();}));
- outline(el,Setting,'Keywords',[['Keyword groups','Mentions, density, plural variants, average category summaries and counted jump bubbles. Zero-count bubbles are neutral.'],['Mention guidance','Primary: webpages 4–6, articles 8–10; other categories 1–2. Only absent or heavily repeated phrases flag.']]);number('repeatDensity','Keyword overuse above this density (%)');number('clusterMentions','Keyword clustering at this many mentions per paragraph');for(const kind of ['primary','secondary','local','topical']){const row=new Setting(el).setName(kind[0].toUpperCase()+kind.slice(1)+' highlight color'),input=row.controlEl.createEl('input',{type:'color'});input.value=p.colors[kind];input.oninput=()=>p.setColor(kind,input.value);}
  outline(el,Setting,'Links & images',[['Internal & external links','Distinct destinations; counted jump buttons.'],['Anchor text','Vague labels need review.'],['Images','Descriptive alt text, WebP type and local file size. Image rows appear only when an image is present; remote sizes remain manual.']]);number('minInternal','Minimum internal links');number('minExternal','Minimum external links');number('maxImageBytes','Maximum image bytes (exclusive)');
  el.createEl('hr',{cls:'cw-restore-divider'});
  const reset=new Setting(el);reset.settingEl?.addClass('cw-restore-benchmarks');reset.setName('Restore default benchmarks').addButton(b=>b.setButtonText('Restore defaults').onClick(()=>{const {ignoredWords}=p.benchmarks;p.benchmarks=settingsWithDefaults();Object.assign(p.benchmarks,{ignoredWords});save();this.display();}));noTooltips(el);
@@ -888,7 +1008,7 @@ class CopywriterChecklist extends Plugin {
   if(!saved?.contentUIVersion&&saved?.benchmarks?.maxWords===100)this.benchmarks.maxWords=250;
   if(!saved?.complexFilterVersion&&saved?.benchmarks?.complexSyllables===3)this.benchmarks.complexSyllables=4;
   this.syncWordProperties=saved?.syncWordProperties===true;
-  this.wordCounts=new WordCountSync(this.app,{parseYaml,validFrontmatter:isDraft,defaultGoal:fm=>this.benchmarks.ranges[fm.content_type][1],eligible:file=>{if(!this.syncWordProperties)return false;const fm=this.app.metadataCache.getFileCache?.(file)?.frontmatter,owner=this.router.owner(file.path);return isDraft(fm)&&(this.isAssigned(file.path)||(this.getTargetFile()?.path===file.path&&this.app.workspace.getLeavesOfType(VIEW).length>0))&&(!owner||owner.id===PLUGIN_ID);},count:(text,file)=>{const doc=this.document(text,file.path);return doc.error?null:words(parseBody(doc.body).text).length;},openText:file=>this.findView(file.path)?.editor?.getValue()});this.register(()=>this.wordCounts.stop());
+  this.wordCounts=new WordCountSync(this.app,{parseYaml,validFrontmatter:isDraft,allowGoal:fm=>fm.content_type!=='website',defaultGoal:fm=>fm.content_type==='website'?this.benchmarks.ranges.webpage[1]:this.benchmarks.ranges[fm.content_type][1],eligible:file=>{if(!this.syncWordProperties)return false;const fm=this.app.metadataCache.getFileCache?.(file)?.frontmatter,owner=this.router.owner(file.path);return isDraft(fm)&&(this.isAssigned(file.path)||(this.getTargetFile()?.path===file.path&&this.app.workspace.getLeavesOfType(VIEW).length>0))&&(!owner||owner.id===PLUGIN_ID);},count:(text,file)=>{const doc=this.document(text,file.path);return doc.error?null:doc.meta.content_type==='website'?websitePages(doc).reduce((n,page)=>n+words(parseBody(page.body).text).length,0):words(parseBody(doc.body).text).length;},openText:file=>this.findView(file.path)?.editor?.getValue()});this.register(()=>this.wordCounts.stop());
   this.addSettingTab(new ChecklistSettings(this.app,this));
   this.collapsed=saved?.collapsed&&typeof saved.collapsed==='object'?saved.collapsed:{};
   this.generation=0;this.target=null;
@@ -898,7 +1018,7 @@ class CopywriterChecklist extends Plugin {
   this.addCommand({id:'pin-draft',name:'Pin active draft',editorCallback:(_editor,view)=>this.setPinned(view.file.path)});
   this.addCommand({id:'follow-active-note',name:'Unpin sidebar for active note',callback:()=>this.setPinned('')});
   this.addCommand({id:'toggle-highlight',name:'Toggle keyword highlighting',callback:()=>this.setHighlight(!this.highlight)});
-  this.addCommand({id:'convert-bookmark-heading',name:'Convert existing BOOKMARK heading to marker',editorCallback:(editor,view)=>{if(!view?.file||!isDraft(this.document(editor.getValue()).meta)){new Notice('Set content_type to article or webpage');return;}const existing=legacyBookmark(editor.getValue());if(!existing){new Notice('No standalone BOOKMARK heading found.');return;}editor.replaceRange(MARKER,{line:existing.line,ch:0},{line:existing.line,ch:editor.getLine(existing.line).length});this.schedule();}});
+  this.addCommand({id:'convert-bookmark-heading',name:'Convert existing BOOKMARK heading to marker',editorCallback:(editor,view)=>{if(!view?.file||!isDraft(this.document(editor.getValue()).meta)){new Notice('Set content_type to article, webpage or website');return;}const existing=legacyBookmark(editor.getValue());if(!existing){new Notice('No standalone BOOKMARK heading found.');return;}editor.replaceRange(MARKER,{line:existing.line,ch:0},{line:existing.line,ch:editor.getLine(existing.line).length});this.schedule();}});
   this.addCommand({id:'place-bookmark',name:'Place bookmark at cursor',editorCallback:(editor,view)=>this.placeBookmark(editor,view.file)});
   this.addCommand({id:'jump-to-bookmark',name:'Jump to bookmark',callback:()=>{const file=this.getTargetFile();if(file)this.jumpToBookmark(file);}});
   const plugin=this;
@@ -928,6 +1048,10 @@ class CopywriterChecklist extends Plugin {
     if(!info?.file||info.file.path!==plugin.getTargetFile()?.path)return Decoration.none;
     const text=view.state.doc.toString(),doc=plugin.document(text,info.file.path);
     if(doc.error||!isDraft(doc.meta))return Decoration.none;
+    if(doc.meta.content_type==='website'){
+     const candidates=websiteKeywordRanges(doc).sort((a,b)=>a.from-b.from||b.to-a.to||(['primary','secondary','local','topical'].indexOf(a.kind)-['primary','secondary','local','topical'].indexOf(b.kind)));let end=-1;const marks=[];
+     for(const r of candidates){if(r.from<end)continue;marks.push(Decoration.mark({class:`cw-keyword-${r.kind}`,attributes:{style:highlightStyle(plugin.colors[r.kind])}}).range(doc.originalOffset?.(r.from)??r.from,doc.originalOffset?.(r.to)??r.to));end=r.to;}return Decoration.set(marks,true);
+    }
     const keywords=[...keywordList(doc,'primary_keyword').map(phrase=>({phrase,kind:'primary'})),...['secondary','topical','local'].flatMap(kind=>keywordList(doc,kind+'_keywords').map(phrase=>({phrase,kind})))].filter(k=>typeof k.phrase==='string'&&k.phrase.trim());
     const valid=visibleSource(doc.body).replace(/[*_~]/g,' ').split('\n'); // preserve line offsets when excluding fences/comments
     const candidates=[];let offset=doc.offset;
@@ -962,7 +1086,7 @@ class CopywriterChecklist extends Plugin {
  async dismissFindings(path,ids){this.dismissed??={};this.dismissed[path]??={};for(const id of ids)this.dismissed[path][id]=true;await this.savePreferences();this.schedule();}
  async restoreFindings(path){delete this.dismissed[path];await this.savePreferences();this.schedule();}
  isAssigned(path){return !!path&&(this.assigned?.[path]===true||this.isSidebarPinned(path)||this.app?.metadataCache?.getFileCache?.({path})?.frontmatter?.copywriter===true);}
- document(text){const doc=splitDocument(text,parseYaml);if(!doc.error)doc.meta={...doc.meta,copywriter:isDraft(doc.meta)};return prepareDocument(doc);}
+ document(text){const doc=splitDocument(text,parseYaml);if(!doc.error)doc.meta={...doc.meta,copywriter:isDraft(doc.meta)};return doc.meta.content_type==='website'?doc:prepareDocument(doc);}
  getTargetFile(){return this.target?.file;}
  isSidebarPinned(path){return !!path&&Object.hasOwn(this.sidebarPins||{},path);}
  findView(path){let view=null;this.app.workspace.iterateAllLeaves?.(leaf=>{if(leaf.view instanceof MarkdownView&&leaf.view.file?.path===path)view=leaf.view;});return view||(!this.app.workspace.iterateAllLeaves&&this.target?.file?.path===path?this.target:null);}
@@ -996,7 +1120,7 @@ class CopywriterChecklist extends Plugin {
   const line=view.state.doc.line(Math.min(view.state.doc.lines,edit.line+1));view.dispatch({selection:{anchor:line.from},effects:EditorView.scrollIntoView(line.from,{y:'center'})});view.focus();this.schedule();
  }
  placeBookmark(editor,file){
-  const doc=this.document(editor.getValue(),file?.path);if(!file||!isDraft(doc.meta)){new Notice('Set content_type to article or webpage');return;}const line=editor.getCursor().line,from=editor.getValue().split('\n').slice(0,line).reduce((n,l)=>n+l.length+1,0);if(doc.metadataTables?.some(t=>from>=t.from&&from<=t.to)){new Notice('Place the bookmark outside the metadata table.');return;}
+  const doc=this.document(editor.getValue(),file?.path);if(!file||!isDraft(doc.meta)){new Notice('Set content_type to article, webpage or website');return;}const line=editor.getCursor().line,from=editor.getValue().split('\n').slice(0,line).reduce((n,l)=>n+l.length+1,0);if(doc.metadataTables?.some(t=>from>=t.from&&from<=t.to)){new Notice('Place the bookmark outside the metadata table.');return;}
   let edit;try{edit=bookmarkEdit(editor.getValue(),editor.getCursor().line);}catch(error){new Notice(error.message);return;}
   if(editor.cm)this.applyBookmark(editor.cm,edit);else{editor.replaceRange(edit.insert,editor.offsetToPos(edit.from),editor.offsetToPos(edit.to));editor.setCursor({line:edit.line,ch:0});}
  }
@@ -1025,14 +1149,14 @@ class CopywriterChecklist extends Plugin {
   const view=file?this.findView(file.path):null;
   if(!file||file.extension&&file.extension!=='md'){for(const panel of views){panel.show('Open a Markdown note to begin.');}return;}
   const text=view?.getMode()==='source'?view.editor.getValue():await this.app.vault.cachedRead(file);
-  const doc=this.document(text,file.path),result=analyze(doc,{settings:this.benchmarks,notePath:file.path,resolveLink:path=>{try{path=decodeURIComponent(path);}catch{}return this.app.metadataCache.getFirstLinkpathDest(path,file.path);}}),imageChecks=[];
+  const doc=this.document(text,file.path),result=(doc.meta.content_type==='website'?analyzeWebsite:analyze)(doc,{settings:this.benchmarks,notePath:file.path,resolveLink:path=>{try{path=decodeURIComponent(path);}catch{}return this.app.metadataCache.getFirstLinkpathDest(path,file.path);}}),imageChecks=[];
   result.docText=text;result.bookmarks=bookmarks(text);if(result.optedIn&&!result.error)this.wordCounts?.request(file);
   if(result.optedIn&&!result.error){
    for(const image of result.images){
-    if(/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(image.target)){imageChecks.push({group:'Links & images',label:'Image size: '+image.target,status:'manual',detail:'Remote image size not checked',target:`Under ${this.benchmarks?.maxImageBytes||100000} bytes · remote files are not fetched`});continue;}
+    if(/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(image.target)){imageChecks.push({group:'Links & images',label:'Image size: '+image.target,pageId:image.pageId,status:'manual',detail:'Remote image size not checked',target:`Under ${this.benchmarks?.maxImageBytes||100000} bytes · remote files are not fetched`});continue;}
     let path=image.target.split(/[?#]/)[0];try{path=decodeURIComponent(path);}catch{}
     const asset=this.app.metadataCache.getFirstLinkpathDest(path,file.path);
-    imageChecks.push({group:'Links & images',label:'Image size: '+image.target,status:asset instanceof TFile?(asset.stat.size<(this.benchmarks?.maxImageBytes||100000)?'pass':'review'):'review',detail:asset instanceof TFile?`${asset.stat.size.toLocaleString()} bytes`:'Local image not found.',target:`Under ${(this.benchmarks?.maxImageBytes||100000).toLocaleString()} bytes`});
+    imageChecks.push({group:'Links & images',label:'Image size: '+image.target,pageId:image.pageId,status:asset instanceof TFile?(asset.stat.size<(this.benchmarks?.maxImageBytes||100000)?'pass':'review'):'review',detail:asset instanceof TFile?`${asset.stat.size.toLocaleString()} bytes`:'Local image not found.',target:`Under ${(this.benchmarks?.maxImageBytes||100000).toLocaleString()} bytes`});
    }
   }
   if(generation!==this.generation||file.path!==this.getTargetFile()?.path)return;

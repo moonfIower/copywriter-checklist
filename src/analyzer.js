@@ -220,10 +220,10 @@ function highlightStyle(color){return `background-color:${color}40`;}
 function findingKey(check,location,source=''){
  const text=source.slice(location.from,location.to)||location.label||'';
  const before=source.slice(0,location.from),ordinal=text?before.split(text).length-1:0;
- return JSON.stringify([check.group,check.label,text,ordinal]);
+ return JSON.stringify([...(check.pageId?[check.pageId]:[]),check.group,check.label,text,ordinal]);
 }
 function rowKey(check,source=''){
- return JSON.stringify(['row',check.group,check.label,check.detail,check.target,(check.locations||[]).map(l=>source.slice(l.from,l.to)||l.label),check.issues||[]]);
+ return JSON.stringify([...(check.pageId?[check.pageId]:[]),'row',check.group,check.label,check.detail,check.target,(check.locations||[]).map(l=>source.slice(l.from,l.to)||l.label),check.issues||[]]);
 }
 function clusteringChecks(doc,paragraphs,keywords,config){
  const offset=doc.offset||0,checks=[];

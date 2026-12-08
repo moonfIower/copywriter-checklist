@@ -32,10 +32,11 @@ class WordCountSync{
   const work=(async()=>{const text=await this.app.vault.cachedRead(file);const open=this.options.openText?.(file);if(typeof open==='string'&&open!==text)return;const count=this.options.count(text,file);if(!Number.isSafeInteger(count)||count<0)return;
    let fm={};const match=text.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)(?:\r?\n|$)/);if(match){try{fm=this.options.parseYaml(match[1]);}catch{return;}}
    if(this.options.validFrontmatter&&!this.options.validFrontmatter(fm))return;
-   const needsGoal=this.options.defaultGoal&&(fm?.word_goal!==numericWordGoal(fm?.word_goal??fm?.word_count_goal,this.options.defaultGoal(fm,file))||Object.hasOwn(fm||{},'word_count_goal'));
+   const goalAllowed=!this.options.allowGoal||this.options.allowGoal(fm);
+   const needsGoal=goalAllowed&&this.options.defaultGoal&&(fm?.word_goal!==numericWordGoal(fm?.word_goal??fm?.word_count_goal,this.options.defaultGoal(fm,file))||Object.hasOwn(fm||{},'word_count_goal'));
    if((fm?.word_count===count&&!needsGoal)||this.closed||!this.options.eligible(file))return;
    const current=this.options.openText?.(file);if(typeof current==='string'&&current!==text)return;
-   await this.app.fileManager.processFrontMatter(file,frontmatter=>{if(!this.closed&&this.options.eligible(file)&&(!this.options.validFrontmatter||this.options.validFrontmatter(frontmatter))){frontmatter.word_count=count;if(this.options.defaultGoal){frontmatter.word_goal=numericWordGoal(frontmatter.word_goal??frontmatter.word_count_goal,this.options.defaultGoal(frontmatter,file));delete frontmatter.word_count_goal;}}});
+   await this.app.fileManager.processFrontMatter(file,frontmatter=>{if(!this.closed&&this.options.eligible(file)&&(!this.options.validFrontmatter||this.options.validFrontmatter(frontmatter))){frontmatter.word_count=count;if(this.options.defaultGoal&&(!this.options.allowGoal||this.options.allowGoal(frontmatter))){frontmatter.word_goal=numericWordGoal(frontmatter.word_goal??frontmatter.word_count_goal,this.options.defaultGoal(frontmatter,file));delete frontmatter.word_count_goal;}}});
   })();this.running.set(file.path,work);try{await work;}finally{this.running.delete(file.path);}
  }
  stop(){this.closed=true;for(const item of this.pending.values())clearTimeout(item.timer);this.pending.clear();}

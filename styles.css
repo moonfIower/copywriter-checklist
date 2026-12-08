@@ -194,3 +194,9 @@
 .cw-settings .cw-restore-benchmarks { margin-top:0; border-block-start:0; }
 
 .cw-settings > :is(h3, h4) { margin-inline-start:var(--radius-s, 6px); padding-inline-start:0; text-indent:0; text-align:start; }
+
+.cw-website-page > .cw-section-body { padding-inline-start:10px; border-inline-start:1px solid var(--background-modifier-border); }
+.cw-website-page .cw-preview { margin-top:8px; }
+
+.cw-panel .cw-website-page > .cw-section-body .cw-section > summary { font-size:var(--font-ui-small); font-weight:500; }
+.cw-panel .cw-website-page > .cw-section-body .cw-preview > h3 { font-size:var(--font-ui-small); font-weight:500; }

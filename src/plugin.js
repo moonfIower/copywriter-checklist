@@ -4,11 +4,12 @@ function pinIcon(el,pinned){setIcon(el,'pin');if(pinned){const svg=el.querySelec
 const {ViewPlugin, Decoration,WidgetType,EditorView} = require('@codemirror/view');
 const {StateEffect} = require('@codemirror/state');
 const {metadataKeywordSpans,splitDocument,prepareDocument,keywordList,analyze,applyDismissals,findingKey,rowKey,ranges,parseBody,secondaryKeywords,DEFAULTS,settingsWithDefaults,checklistScore,normalizeColors,progressColor,highlightStyle,sectionCounts,keywordCategories,visibleSource,words} = require('./analyzer');
+const {websitePages,websiteKeywordRanges,analyzeWebsite}=require('./website');
 const {normalizeSidebarPins,renameSidebarPins,getChecklistRouter}=require('./sidebar');
 const {wordGoal,noTooltips,rangeSetting,upperSetting,outline,WordCountSync}=require('./support');
 const {MARKER,bookmarks,bookmarkChapter,bookmarkEdit,legacyBookmark}=require('./bookmark');
 const PLUGIN_ID='copywriter-checklist';
-const isDraft=meta=>['article','webpage'].includes(meta?.content_type);
+const isDraft=meta=>['article','webpage','website'].includes(meta?.content_type);
 const VIEW='copywriter-checklist-view';
 const refreshHighlight=StateEffect.define();
 function benchmark(parent,text){parent.createDiv({cls:'cw-target'}).createSpan({text});}
@@ -105,10 +106,12 @@ class ChecklistView extends ItemView {
   const scroll=this.contentEl.scrollTop;
   if(result.error||!result.optedIn){this.show(file.path);if(this.isPinned(file))this.renderPin(file);}else{this.contentEl.empty();this.contentEl.addClass('cw-panel');this.contentEl.createEl('h2',{text:'Copywriter Checklist'});this.contentEl.createDiv({text:file.path,cls:'cw-profile-path'});}
   if(result.error){this.contentEl.createEl('p',{text:result.error,cls:'cw-review'});return;}
-  if(!result.optedIn){this.contentEl.createEl('p',{text:'Set content_type to article or webpage'});return;}
+  if(!result.optedIn){this.contentEl.createEl('p',{text:'Set content_type to article, webpage or website'});return;}
   if(this.wordSnapshot!==result.docText||this.wordPath!==file.path){this.wordCycle.clear();this.wordSnapshot=result.docText;this.wordPath=file.path;}
-  const raw={...result,checks:[...result.checks,...imageChecks]};result=applyDismissals(raw,result.docText,this.plugin.dismissed?.[file.path]||{});
-  const allChecks=result.checks,score=checklistScore(allChecks);
+  const website=result.website?result:null;
+  const selectedImages=website?[]:imageChecks;
+  const raw={...result,checks:[...result.checks,...selectedImages]};result=applyDismissals(raw,result.docText,this.plugin.dismissed?.[file.path]||{});
+  const allChecks=result.checks,score=website?checklistScore(applyDismissals({...website,checks:[...website.allChecks,...imageChecks]},result.docText,this.plugin.dismissed?.[file.path]||{}).checks):checklistScore(allChecks);
   const gauge=this.contentEl.createDiv({cls:'cw-score-card'});
   const ring=gauge.createDiv({cls:'cw-gauge'});ring.style.setProperty('--cw-score',String(score.value||0));
   ring.style.setProperty('--cw-score-color',score.value===null?'var(--text-muted)':progressColor(score.value));
@@ -117,28 +120,54 @@ class ChecklistView extends ItemView {
   const explanation=gauge.createDiv();explanation.createEl('strong',{text:'Checklist score'});
   explanation.createEl('p',{text:`${score.pass} pass · ${score.near} close · ${score.review} review`,cls:'cw-help'});
   explanation.createEl('p',{text:`${result.total} words · ${result.keywords.length} keywords`,cls:'cw-summary'});
-  const preview=this.contentEl.createDiv({cls:'cw-preview'});preview.createEl('h3',{text:'SERP preview'});
+  if(!website){const preview=this.contentEl.createDiv({cls:'cw-preview'});preview.createEl('h3',{text:'SERP preview'});
   preview.createDiv({text:result.preview?.url||'Your page URL',cls:'cw-preview-url'});
   preview.createDiv({text:result.preview?.title||'Add a title tag',cls:'cw-preview-title'});
   preview.createDiv({text:result.preview?.description||'Add a meta description',cls:'cw-preview-description'});
+  }
   this.renderPin(file);
   if(Object.keys(this.plugin.dismissed?.[file.path]||{}).length){const restore=this.contentEl.createEl('button',{text:'Restore ignored findings',cls:'cw-restore'});restore.addEventListener('click',()=>this.plugin.restoreFindings(file.path));}
   const groups=new Map([['Table of contents',[]]]);
-  for(const c of result.checks){if(!groups.has(c.group))groups.set(c.group,[]);groups.get(c.group).push(c);}
+  for(const c of result.checks){if(website&&c.group==='Pages'&&c.scored===false)continue;if(!groups.has(c.group))groups.set(c.group,[]);groups.get(c.group).push(c);}
+  if(website){
+   this.renderSections(this.contentEl,file,result,new Map([['Table of contents',[]]]),true);
+   for(const page of website.pages){
+    const pageResult=applyDismissals({...result,pageId:page.id,keywords:page.keywords,total:page.total,checks:[...page.checks,...imageChecks.filter(c=>c.pageId===page.id)]},result.docText,this.plugin.dismissed?.[file.path]||{});
+    const key='website:'+file.path+':'+page.id,section=this.contentEl.createEl('details',{cls:'cw-section cw-website-page'});section.open=!this.plugin.collapsed?.[key];
+    const summary=section.createEl('summary'),arrow=summary.createSpan({cls:'cw-section-chevron',attr:{'aria-hidden':'true'}});setIcon(arrow,'chevron-right');summary.createSpan({text:page.name});const counts=sectionCounts(pageResult.checks);summary.createSpan({text:`${counts.passed} passed · ${counts.close} close · ${counts.review} review`,cls:'cw-section-counts'});
+    section.addEventListener('toggle',()=>{if(section.isConnected)this.plugin.setCollapsed(key,!section.open);});
+    const body=section.createDiv({cls:'cw-section-body'});this.renderPreview(body,page.preview);
+    const pageGroups=new Map();for(const c of pageResult.checks){if(!pageGroups.has(c.group))pageGroups.set(c.group,[]);pageGroups.get(c.group).push(c);}
+    this.renderSections(body,file,pageResult,pageGroups,false,key+':');
+   }
+   groups.delete('Table of contents');
+   this.renderSections(this.contentEl,file,result,groups,true);
+  }else this.renderSections(this.contentEl,file,result,groups,false);
+  const edit=this.contentEl.createEl('button',{text:'Edit benchmarks',cls:'checklist-edit-settings'});edit.onclick=()=>this.plugin.openSettings();
+  noTooltips(this.contentEl);this.contentEl.scrollTop=scroll;
+ }
+ renderPreview(parent,preview){
+  const box=parent.createDiv({cls:'cw-preview'});box.createEl('h3',{text:'SERP preview'});
+  box.createDiv({text:preview?.url||'Your page URL',cls:'cw-preview-url'});
+  box.createDiv({text:preview?.title||'Add a title tag',cls:'cw-preview-title'});
+  box.createDiv({text:preview?.description||'Add a meta description',cls:'cw-preview-description'});
+ }
+ renderSections(parent,file,result,groups,website=false,scope=''){
+  if(groups.has('Metadata')&&groups.has('Keywords')){const entries=[...groups].filter(([name])=>name!=='Keywords'),index=entries.findIndex(([name])=>name==='Metadata');entries.splice(index+1,0,['Keywords',groups.get('Keywords')]);groups=new Map(entries);}
   for(const [group,items] of groups){
-   const section=this.contentEl.createEl('details',{cls:'cw-section'});section.open=!this.plugin.collapsed?.[group];
+   const section=parent.createEl('details',{cls:'cw-section'});const collapseKey=scope+group;section.open=!this.plugin.collapsed?.[collapseKey];
    const summary=section.createEl('summary');const arrow=summary.createSpan({cls:'cw-section-chevron',attr:{'aria-hidden':'true'}});setIcon(arrow,'chevron-right');summary.createSpan({text:group});
-   const quick=sectionCounts(items);summary.createSpan({text:group==='Table of contents'?`${result.toc?.length||0} ${(result.toc?.length||0)===1?'heading':'headings'}`:`${quick.passed} passed · ${quick.close} close · ${quick.review} review`,cls:'cw-section-counts'});
-   if(group==='Keywords'){
+   const quick=sectionCounts(items);summary.createSpan({text:group==='Table of contents'?`${result.toc?.length||0} ${(result.toc?.length||0)===1?(website?'page':'heading'):(website?'pages':'headings')}`:`${quick.passed} passed · ${quick.close} close · ${quick.review} review`,cls:'cw-section-counts'});
+   if(group==='Keywords'||group==='Site Keywords'){
     const toggle=summary.createEl('button',{type:'button',cls:'cw-highlight-switch'});
     toggle.setAttribute('role','switch');toggle.setAttribute('aria-label','Highlight keywords in editor');toggle.setAttribute('aria-checked',String(!!this.plugin.highlight));
     toggle.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();const value=!this.plugin.highlight;toggle.setAttribute('aria-checked',String(value));this.plugin.setHighlight(value);});
    }
-   section.addEventListener('toggle',()=>{if(section.isConnected)this.plugin.setCollapsed(group,!section.open);});
+   section.addEventListener('toggle',()=>{if(section.isConnected)this.plugin.setCollapsed(collapseKey,!section.open);});
    const contents=section.createDiv({cls:'cw-section-body'});
    if(group==='Table of contents'){const mark=result.bookmarks?.[0],owner=mark?bookmarkChapter(result.toc||[],mark.line):-1;const showBookmark=()=>{const jump=contents.createEl('button',{cls:'cw-bookmark-link'});const icon=jump.createSpan({cls:'cw-bookmark-icon',attr:{'aria-hidden':'true'}});setIcon(icon,'bookmark');jump.createSpan({text:'Bookmark'});jump.onclick=()=>this.plugin.jumpToBookmark(file);};if(mark&&owner===-1)showBookmark();
-for(const heading of result.toc||[]){const row=contents.createDiv({cls:'cw-toc-row'});const button=row.createEl('button',{text:heading.title});button.addEventListener('click',()=>this.plugin.jumpTo(file.path,heading,result.docText));const count=row.createSpan({text:`${heading.words} words${heading.long?' · long':''}`,cls:`cw-toc-count${heading.long?' cw-long-section':''}`});if(mark&&result.toc.indexOf(heading)===owner)showBookmark(); }if(!result.toc?.length)contents.createEl('p',{text:'No H2 headings.',cls:'cw-help'});const place=contents.createEl('button',{type:'button',cls:'cw-bookmark-place'});const icon=place.createSpan({cls:'cw-bookmark-icon',attr:{'aria-hidden':'true'}});setIcon(icon,'bookmark');place.createSpan({text:mark?'Move bookmark to cursor':'Place bookmark at cursor'});place.onclick=()=>this.plugin.placeBookmarkFor(file);}
-  if(group==='Keywords')this.renderKeywordCategories(contents,file,result,items);
+for(const heading of result.toc||[]){const row=contents.createDiv({cls:'cw-toc-row'});const button=row.createEl('button',{text:heading.title});button.addEventListener('click',()=>this.plugin.jumpTo(file.path,heading,result.docText));const count=row.createSpan({text:`${heading.words} words${heading.long?' · long':''}`,cls:`cw-toc-count${heading.long?' cw-long-section':''}`});if(mark&&result.toc.indexOf(heading)===owner)showBookmark(); }if(!result.toc?.length)contents.createEl('p',{text:website?'No website pages.':'No H2 headings.',cls:'cw-help'});const place=contents.createEl('button',{type:'button',cls:'cw-bookmark-place'});const icon=place.createSpan({cls:'cw-bookmark-icon',attr:{'aria-hidden':'true'}});setIcon(icon,'bookmark');place.createSpan({text:mark?'Move bookmark to cursor':'Place bookmark at cursor'});place.onclick=()=>this.plugin.placeBookmarkFor(file);}
+  if(group==='Keywords'||group==='Site Keywords')this.renderKeywordCategories(contents,file,result,items);
   for(const c of items){
    if(c.keyword)continue;
    const row=contents.createDiv({cls:`cw-check cw-${c.status}`});
@@ -179,22 +208,21 @@ for(const heading of result.toc||[]){const row=contents.createDiv({cls:'cw-toc-r
    if(c.issues?.length){const list=row.createEl('ul',{cls:'cw-issues'});for(const issue of c.issues)list.createEl('li',{text:issue});}
   }
   }
-  const edit=this.contentEl.createEl('button',{text:'Edit benchmarks',cls:'checklist-edit-settings'});edit.onclick=()=>this.plugin.openSettings();
-  noTooltips(this.contentEl);this.contentEl.scrollTop=scroll;
  }
+
 }
 const NOTE_PROPERTIES=[
- ['content_type','article','Selects the article or webpage checklist.'],
- ['title_tag','""','Page title for search results.'],
- ['meta_description','""','Page description for search results.'],
+ ['content_type','article','Selects article, webpage or website.'],
+ ['title_tag','""','Page title for search results; put it below each page name in website mode.'],
+ ['meta_description','""','Page description for search results; per page in website mode.'],
  ['url','""','Full page URL. Supplies the slug and site hostname.'],
- ['primary_keyword','[]','Main keyword phrases.'],
+ ['primary_keyword','[]','Main keyword phrases; site-wide in website mode.'],
  ['secondary_keywords','[]','Supporting keyword phrases.'],
- ['local_keywords','[]','Location names and phrases.'],
+ ['local_keywords','[]','Location names and phrases; site-wide in website mode.'],
  ['topical_keywords','[]','Related topics and phrases to cover.'],
  ['category','""','Page or article category.'],
  ['category_tags','[]','Additional category tags, such as WordPress tags.'],
- ['word_goal','','Optional word goal. Defaults to the content type’s maximum benchmark.'],
+ ['word_goal','','Optional word goal. Defaults to the article/webpage maximum; website page checks use webpage ranges.'],
  ['word_count','','Word count filled in by the plugin.'],
 ];
 function renderNoteProperties(el){
@@ -215,13 +243,14 @@ class ChecklistSettings extends PluginSettingTab {
  const number=(key,label)=>new Setting(el).setName(label).addText(input=>input.setValue(String(p.benchmarks[key])).onChange(v=>{const n=Number(v);if(!v.trim()||!Number.isFinite(n)||(key.endsWith('Tolerance')?n<0:n<=0))return;p.benchmarks[key]=n;save();}));
  renderNoteProperties(el);
  new Setting(el).setName('Update word count properties').setDesc('Automatically write word_count and word_goal to drafts you check or pin.').addToggle(t=>t.setValue(p.syncWordProperties).onChange(v=>{p.syncWordProperties=v;save();}));
+ outline(el,Setting,'Website drafts',[['Page structure','content_type: website. H1 names each page; H2 is its page H1, H3 its page H2, and H4 its page H3.'],['Page metadata','Place Title Tag, Meta Description, URL or Slug, and optional Keywords below each page name, in a table or labeled lines. First Keywords item is primary; the rest are secondary.'],['Website keywords','Properties hold site-wide keyword lists. Counts include page content and metadata, excluding page names and keyword declarations. Webpage benchmarks apply to each page.']]);
  outline(el,Setting,'Table of contents',[['H2 sections & bookmark','H2 word counts, long sections, a movable bookmark and jump buttons.']]);number('maxSectionWords','Long H2 section above this many words');
  outline(el,Setting,'Metadata',[['Title tag, description & slug','Length and primary keyword checks. Webpage slugs have no minimum or keyword requirement; URL uses its final path segment.'],['Legacy metadata table','Note properties take priority over table values.']]);range('title','Title tag characters');range('meta','Meta description characters');range('slug','Slug characters');
+ outline(el,Setting,'Keywords',[['Keyword groups','Mentions, density, plural variants, average category summaries and counted jump bubbles. Zero-count bubbles are neutral.'],['Mention guidance','Primary: webpages 4–6, articles 8–10; other categories 1–2. Only absent or heavily repeated phrases flag.']]);number('repeatDensity','Keyword overuse above this density (%)');number('clusterMentions','Keyword clustering at this many mentions per paragraph');for(const kind of ['primary','secondary','local','topical']){const row=new Setting(el).setName(kind[0].toUpperCase()+kind.slice(1)+' highlight color'),input=row.controlEl.createEl('input',{type:'color'});input.value=p.colors[kind];input.oninput=()=>p.setColor(kind,input.value);}
  outline(el,Setting,'Structure',[['H1 heading','Character count, primary keyword and a single H1.'],['Heading depth & hierarchy','H1–H3, no skipped levels, H3s under H2s.'],['Paragraphs after H2s','Each H2 needs a following paragraph.'],['Secondary keywords in H2s','At least one configured secondary keyword.']]);range('h1','H1 characters');range('h2count','H2 heading count');range('h2','H2 characters');number('maxH3','H3s per H2 (fewer than)');
  outline(el,Setting,'Content',[['Lede','Character count and primary keyword.'],['Duplicate elements','Missing elements, repeated headings/paragraphs and meta description matching the lede.'],['Word count properties','When enabled, word_count updates on eligible drafts. word_goal is a number, starting at the content type’s maximum benchmark; edit it for this note.'],['Style elements','Lists, bold, content tables, images and quotes; metadata is excluded.'],['Paragraphs','Paragraph count and average words/sentences; separate long sentence and long paragraph findings.'],['Readability','Flesch Reading Ease range and configured minimum.'],['Point of view','First-, second- and third-person cue counts and jumps.']]);range('lede','Lede characters');range('article','Article words');range('webpage','Webpage words');for(const [maximum,tolerance,label]of [['maxSentenceWords','maxSentenceTolerance','Words per sentence'],['maxWords','maxParagraphTolerance','Words per paragraph']])upperSetting(el,Setting,label,[p.benchmarks[maximum],p.benchmarks[tolerance]],value=>{p.benchmarks[maximum]=value[0];p.benchmarks[tolerance]=value[1];save();});number('minReadability','Minimum readability');
  el.createEl('h4',{text:'Complex words',cls:'cw-settings-subheading'});number('complexSyllables','Complex word syllables (minimum)');number('complexMinLetters','Complex word letters (minimum)');number('complexMinMentions','Complex word mentions (minimum)');
  new Setting(el).setName('Ignore these words').addTextArea(t=>t.setValue(p.benchmarks.ignoredWords.join('\n')).onChange(v=>{p.benchmarks.ignoredWords=secondaryKeywords(v).map(w=>w.toLowerCase());save();}));for(const [key,label]of [['excludeKeywordWords','Exclude keyword words'],['excludeProperNames','Exclude likely proper names']])new Setting(el).setName(label).addToggle(t=>t.setValue(p.benchmarks[key]).onChange(v=>{p.benchmarks[key]=v;save();}));
- outline(el,Setting,'Keywords',[['Keyword groups','Mentions, density, plural variants, average category summaries and counted jump bubbles. Zero-count bubbles are neutral.'],['Mention guidance','Primary: webpages 4–6, articles 8–10; other categories 1–2. Only absent or heavily repeated phrases flag.']]);number('repeatDensity','Keyword overuse above this density (%)');number('clusterMentions','Keyword clustering at this many mentions per paragraph');for(const kind of ['primary','secondary','local','topical']){const row=new Setting(el).setName(kind[0].toUpperCase()+kind.slice(1)+' highlight color'),input=row.controlEl.createEl('input',{type:'color'});input.value=p.colors[kind];input.oninput=()=>p.setColor(kind,input.value);}
  outline(el,Setting,'Links & images',[['Internal & external links','Distinct destinations; counted jump buttons.'],['Anchor text','Vague labels need review.'],['Images','Descriptive alt text, WebP type and local file size. Image rows appear only when an image is present; remote sizes remain manual.']]);number('minInternal','Minimum internal links');number('minExternal','Minimum external links');number('maxImageBytes','Maximum image bytes (exclusive)');
  el.createEl('hr',{cls:'cw-restore-divider'});
  const reset=new Setting(el);reset.settingEl?.addClass('cw-restore-benchmarks');reset.setName('Restore default benchmarks').addButton(b=>b.setButtonText('Restore defaults').onClick(()=>{const {ignoredWords}=p.benchmarks;p.benchmarks=settingsWithDefaults();Object.assign(p.benchmarks,{ignoredWords});save();this.display();}));noTooltips(el);
@@ -245,7 +274,7 @@ class CopywriterChecklist extends Plugin {
   if(!saved?.contentUIVersion&&saved?.benchmarks?.maxWords===100)this.benchmarks.maxWords=250;
   if(!saved?.complexFilterVersion&&saved?.benchmarks?.complexSyllables===3)this.benchmarks.complexSyllables=4;
   this.syncWordProperties=saved?.syncWordProperties===true;
-  this.wordCounts=new WordCountSync(this.app,{parseYaml,validFrontmatter:isDraft,defaultGoal:fm=>this.benchmarks.ranges[fm.content_type][1],eligible:file=>{if(!this.syncWordProperties)return false;const fm=this.app.metadataCache.getFileCache?.(file)?.frontmatter,owner=this.router.owner(file.path);return isDraft(fm)&&(this.isAssigned(file.path)||(this.getTargetFile()?.path===file.path&&this.app.workspace.getLeavesOfType(VIEW).length>0))&&(!owner||owner.id===PLUGIN_ID);},count:(text,file)=>{const doc=this.document(text,file.path);return doc.error?null:words(parseBody(doc.body).text).length;},openText:file=>this.findView(file.path)?.editor?.getValue()});this.register(()=>this.wordCounts.stop());
+  this.wordCounts=new WordCountSync(this.app,{parseYaml,validFrontmatter:isDraft,allowGoal:fm=>fm.content_type!=='website',defaultGoal:fm=>fm.content_type==='website'?this.benchmarks.ranges.webpage[1]:this.benchmarks.ranges[fm.content_type][1],eligible:file=>{if(!this.syncWordProperties)return false;const fm=this.app.metadataCache.getFileCache?.(file)?.frontmatter,owner=this.router.owner(file.path);return isDraft(fm)&&(this.isAssigned(file.path)||(this.getTargetFile()?.path===file.path&&this.app.workspace.getLeavesOfType(VIEW).length>0))&&(!owner||owner.id===PLUGIN_ID);},count:(text,file)=>{const doc=this.document(text,file.path);return doc.error?null:doc.meta.content_type==='website'?websitePages(doc).reduce((n,page)=>n+words(parseBody(page.body).text).length,0):words(parseBody(doc.body).text).length;},openText:file=>this.findView(file.path)?.editor?.getValue()});this.register(()=>this.wordCounts.stop());
   this.addSettingTab(new ChecklistSettings(this.app,this));
   this.collapsed=saved?.collapsed&&typeof saved.collapsed==='object'?saved.collapsed:{};
   this.generation=0;this.target=null;
@@ -255,7 +284,7 @@ class CopywriterChecklist extends Plugin {
   this.addCommand({id:'pin-draft',name:'Pin active draft',editorCallback:(_editor,view)=>this.setPinned(view.file.path)});
   this.addCommand({id:'follow-active-note',name:'Unpin sidebar for active note',callback:()=>this.setPinned('')});
   this.addCommand({id:'toggle-highlight',name:'Toggle keyword highlighting',callback:()=>this.setHighlight(!this.highlight)});
-  this.addCommand({id:'convert-bookmark-heading',name:'Convert existing BOOKMARK heading to marker',editorCallback:(editor,view)=>{if(!view?.file||!isDraft(this.document(editor.getValue()).meta)){new Notice('Set content_type to article or webpage');return;}const existing=legacyBookmark(editor.getValue());if(!existing){new Notice('No standalone BOOKMARK heading found.');return;}editor.replaceRange(MARKER,{line:existing.line,ch:0},{line:existing.line,ch:editor.getLine(existing.line).length});this.schedule();}});
+  this.addCommand({id:'convert-bookmark-heading',name:'Convert existing BOOKMARK heading to marker',editorCallback:(editor,view)=>{if(!view?.file||!isDraft(this.document(editor.getValue()).meta)){new Notice('Set content_type to article, webpage or website');return;}const existing=legacyBookmark(editor.getValue());if(!existing){new Notice('No standalone BOOKMARK heading found.');return;}editor.replaceRange(MARKER,{line:existing.line,ch:0},{line:existing.line,ch:editor.getLine(existing.line).length});this.schedule();}});
   this.addCommand({id:'place-bookmark',name:'Place bookmark at cursor',editorCallback:(editor,view)=>this.placeBookmark(editor,view.file)});
   this.addCommand({id:'jump-to-bookmark',name:'Jump to bookmark',callback:()=>{const file=this.getTargetFile();if(file)this.jumpToBookmark(file);}});
   const plugin=this;
@@ -285,6 +314,10 @@ class CopywriterChecklist extends Plugin {
     if(!info?.file||info.file.path!==plugin.getTargetFile()?.path)return Decoration.none;
     const text=view.state.doc.toString(),doc=plugin.document(text,info.file.path);
     if(doc.error||!isDraft(doc.meta))return Decoration.none;
+    if(doc.meta.content_type==='website'){
+     const candidates=websiteKeywordRanges(doc).sort((a,b)=>a.from-b.from||b.to-a.to||(['primary','secondary','local','topical'].indexOf(a.kind)-['primary','secondary','local','topical'].indexOf(b.kind)));let end=-1;const marks=[];
+     for(const r of candidates){if(r.from<end)continue;marks.push(Decoration.mark({class:`cw-keyword-${r.kind}`,attributes:{style:highlightStyle(plugin.colors[r.kind])}}).range(doc.originalOffset?.(r.from)??r.from,doc.originalOffset?.(r.to)??r.to));end=r.to;}return Decoration.set(marks,true);
+    }
     const keywords=[...keywordList(doc,'primary_keyword').map(phrase=>({phrase,kind:'primary'})),...['secondary','topical','local'].flatMap(kind=>keywordList(doc,kind+'_keywords').map(phrase=>({phrase,kind})))].filter(k=>typeof k.phrase==='string'&&k.phrase.trim());
     const valid=visibleSource(doc.body).replace(/[*_~]/g,' ').split('\n'); // preserve line offsets when excluding fences/comments
     const candidates=[];let offset=doc.offset;
@@ -319,7 +352,7 @@ class CopywriterChecklist extends Plugin {
  async dismissFindings(path,ids){this.dismissed??={};this.dismissed[path]??={};for(const id of ids)this.dismissed[path][id]=true;await this.savePreferences();this.schedule();}
  async restoreFindings(path){delete this.dismissed[path];await this.savePreferences();this.schedule();}
  isAssigned(path){return !!path&&(this.assigned?.[path]===true||this.isSidebarPinned(path)||this.app?.metadataCache?.getFileCache?.({path})?.frontmatter?.copywriter===true);}
- document(text){const doc=splitDocument(text,parseYaml);if(!doc.error)doc.meta={...doc.meta,copywriter:isDraft(doc.meta)};return prepareDocument(doc);}
+ document(text){const doc=splitDocument(text,parseYaml);if(!doc.error)doc.meta={...doc.meta,copywriter:isDraft(doc.meta)};return doc.meta.content_type==='website'?doc:prepareDocument(doc);}
  getTargetFile(){return this.target?.file;}
  isSidebarPinned(path){return !!path&&Object.hasOwn(this.sidebarPins||{},path);}
  findView(path){let view=null;this.app.workspace.iterateAllLeaves?.(leaf=>{if(leaf.view instanceof MarkdownView&&leaf.view.file?.path===path)view=leaf.view;});return view||(!this.app.workspace.iterateAllLeaves&&this.target?.file?.path===path?this.target:null);}
@@ -353,7 +386,7 @@ class CopywriterChecklist extends Plugin {
   const line=view.state.doc.line(Math.min(view.state.doc.lines,edit.line+1));view.dispatch({selection:{anchor:line.from},effects:EditorView.scrollIntoView(line.from,{y:'center'})});view.focus();this.schedule();
  }
  placeBookmark(editor,file){
-  const doc=this.document(editor.getValue(),file?.path);if(!file||!isDraft(doc.meta)){new Notice('Set content_type to article or webpage');return;}const line=editor.getCursor().line,from=editor.getValue().split('\n').slice(0,line).reduce((n,l)=>n+l.length+1,0);if(doc.metadataTables?.some(t=>from>=t.from&&from<=t.to)){new Notice('Place the bookmark outside the metadata table.');return;}
+  const doc=this.document(editor.getValue(),file?.path);if(!file||!isDraft(doc.meta)){new Notice('Set content_type to article, webpage or website');return;}const line=editor.getCursor().line,from=editor.getValue().split('\n').slice(0,line).reduce((n,l)=>n+l.length+1,0);if(doc.metadataTables?.some(t=>from>=t.from&&from<=t.to)){new Notice('Place the bookmark outside the metadata table.');return;}
   let edit;try{edit=bookmarkEdit(editor.getValue(),editor.getCursor().line);}catch(error){new Notice(error.message);return;}
   if(editor.cm)this.applyBookmark(editor.cm,edit);else{editor.replaceRange(edit.insert,editor.offsetToPos(edit.from),editor.offsetToPos(edit.to));editor.setCursor({line:edit.line,ch:0});}
  }
@@ -382,14 +415,14 @@ class CopywriterChecklist extends Plugin {
   const view=file?this.findView(file.path):null;
   if(!file||file.extension&&file.extension!=='md'){for(const panel of views){panel.show('Open a Markdown note to begin.');}return;}
   const text=view?.getMode()==='source'?view.editor.getValue():await this.app.vault.cachedRead(file);
-  const doc=this.document(text,file.path),result=analyze(doc,{settings:this.benchmarks,notePath:file.path,resolveLink:path=>{try{path=decodeURIComponent(path);}catch{}return this.app.metadataCache.getFirstLinkpathDest(path,file.path);}}),imageChecks=[];
+  const doc=this.document(text,file.path),result=(doc.meta.content_type==='website'?analyzeWebsite:analyze)(doc,{settings:this.benchmarks,notePath:file.path,resolveLink:path=>{try{path=decodeURIComponent(path);}catch{}return this.app.metadataCache.getFirstLinkpathDest(path,file.path);}}),imageChecks=[];
   result.docText=text;result.bookmarks=bookmarks(text);if(result.optedIn&&!result.error)this.wordCounts?.request(file);
   if(result.optedIn&&!result.error){
    for(const image of result.images){
-    if(/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(image.target)){imageChecks.push({group:'Links & images',label:'Image size: '+image.target,status:'manual',detail:'Remote image size not checked',target:`Under ${this.benchmarks?.maxImageBytes||100000} bytes · remote files are not fetched`});continue;}
+    if(/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(image.target)){imageChecks.push({group:'Links & images',label:'Image size: '+image.target,pageId:image.pageId,status:'manual',detail:'Remote image size not checked',target:`Under ${this.benchmarks?.maxImageBytes||100000} bytes · remote files are not fetched`});continue;}
     let path=image.target.split(/[?#]/)[0];try{path=decodeURIComponent(path);}catch{}
     const asset=this.app.metadataCache.getFirstLinkpathDest(path,file.path);
-    imageChecks.push({group:'Links & images',label:'Image size: '+image.target,status:asset instanceof TFile?(asset.stat.size<(this.benchmarks?.maxImageBytes||100000)?'pass':'review'):'review',detail:asset instanceof TFile?`${asset.stat.size.toLocaleString()} bytes`:'Local image not found.',target:`Under ${(this.benchmarks?.maxImageBytes||100000).toLocaleString()} bytes`});
+    imageChecks.push({group:'Links & images',label:'Image size: '+image.target,pageId:image.pageId,status:asset instanceof TFile?(asset.stat.size<(this.benchmarks?.maxImageBytes||100000)?'pass':'review'):'review',detail:asset instanceof TFile?`${asset.stat.size.toLocaleString()} bytes`:'Local image not found.',target:`Under ${(this.benchmarks?.maxImageBytes||100000).toLocaleString()} bytes`});
    }
   }
   if(generation!==this.generation||file.path!==this.getTargetFile()?.path)return;
