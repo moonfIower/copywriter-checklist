@@ -1,6 +1,6 @@
 {
   "name": "copywriter-checklist",
-  "version": "1.4.4",
+  "version": "1.4.5",
   "private": true,
   "scripts": {
     "build": "node build.cjs",
@@ -8,5 +8,7 @@
   },
   "engines": {
     "node": ">=18"
-  }
+  },
+  "author": "Kimber Severance",
+  "license": "MIT"
 }

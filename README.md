@@ -33,7 +33,7 @@ Run `npm run build` to generate `main.js` and `npm test` to run the test suite (
 
 Report bugs through the repository's Issues tab. Include your Obsidian version, operating system, and steps to reproduce. Use a fictional or redacted example if a note is involved.
 
-MIT licensed.
+MIT © 2026 Kimber Severance. See [LICENSE](LICENSE).
 
 ## Whole websites in one note
 

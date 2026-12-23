@@ -1,4 +1,4 @@
-/* Copywriter Checklist 1.4.4 */
+/* Copywriter Checklist 1.4.5 */
 const supportModule={exports:{}};
 (function(module){
 'use strict';

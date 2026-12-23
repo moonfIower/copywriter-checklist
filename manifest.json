@@ -1,9 +1,9 @@
 {
   "id": "copywriter-checklist",
   "name": "Copywriter Checklist",
-  "version": "1.4.4",
+  "version": "1.4.5",
   "minAppVersion": "1.10.6",
   "description": "Opt-in, local copywriting checks for articles and webpages.",
-  "author": "Copywriter Checklist",
+  "author": "Kimber Severance",
   "isDesktopOnly": true
 }
